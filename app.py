@@ -6,6 +6,7 @@ from datetime import datetime
 from flask import Flask, render_template, request, redirect, url_for, send_file, flash
 import pandas as pd
 from pdfminer.high_level import extract_text
+from werkzeug.utils import secure_filename
 
 # configuration
 UPLOAD_FOLDER = 'uploads'
@@ -39,8 +40,50 @@ def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def safe_upload_name(filename):
+    """Yalnızca uploads klasörünün içine yazabilecek bir dosya adı döndürür."""
+    stem, extension = filename.rsplit('.', 1)
+    # secure_filename yalnızca ASCII bırakır; geriye bir şey kalmazsa 'fatura' kullanılır
+    return f"{secure_filename(stem) or 'fatura'}.{extension.lower()}"
+
+
+def read_text(filepath):
+    """Faturanın metnini okur: TXT doğrudan, PDF ise pdfminer ile."""
+    if not filepath.lower().endswith('.txt'):
+        return extract_text(filepath)
+    with open(filepath, 'rb') as txt_file:
+        content = txt_file.read()
+    try:
+        return content.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        # Windows'ta "ANSI" olarak kaydedilmiş Türkçe dosyalar
+        return content.decode('cp1254', errors='replace')
+
+
+def to_number(raw):
+    """'1.200,50', '1200.50' veya '1.200' gibi bir tutarı sayıya çevirir."""
+    raw = raw.strip('.,')
+    if not raw:
+        return None
+    if '.' in raw and ',' in raw:
+        # iki ayırıcı da varsa sonda olan ondalık ayırıcıdır
+        decimal = max('.,', key=raw.rfind)
+    elif raw.count(',') == 1:
+        decimal = ','
+    elif raw.count('.') == 1 and not re.fullmatch(r'\d{1,3}\.\d{3}', raw):
+        decimal = '.'
+    else:
+        # '1.200' ve '1.200.000': nokta binlik ayırıcıdır
+        decimal = None
+
+    if decimal is None:
+        return float(re.sub(r'[.,]', '', raw))
+    whole, _, fraction = raw.rpartition(decimal)
+    return float(re.sub(r'[.,]', '', whole) + '.' + fraction)
+
+
 def parse_invoice(filepath):
-    text = extract_text(filepath)
+    text = read_text(filepath)
     invoice_number = re.search(r"Fatura\s*No\s*[:\-]?\s*(\S+)", text)
     invoice_number = invoice_number.group(1) if invoice_number else None
 
@@ -57,12 +100,11 @@ def parse_invoice(filepath):
 
     def parse_amount(label):
         match = re.search(fr"{label}\s*[:\-]?\s*([0-9.,]+)", text)
-        if match:
-            return float(match.group(1).replace('.', '').replace(',', '.'))
-        return None
+        return to_number(match.group(1)) if match else None
 
     gross = parse_amount('Br[uü]t')
-    vat = parse_amount('KDV')
+    # 'KDV %20: 200,00' satırında oranı atla; oranın kendisi tutar sayılmasın
+    vat = parse_amount(r'KDV(?:\s*\(?\s*%\s*\d+(?:[.,]\d+)?(?!\d|[.,]\d)\s*\)?)?')
     net = parse_amount('Net')
 
     return invoice_number, date, gross, vat, net
@@ -78,14 +120,15 @@ def index():
         if not allowed_file(file.filename):
             flash('Sadece PDF veya TXT dosyaları desteklenir')
             return redirect(request.url)
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
+        filename = safe_upload_name(file.filename)
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
         invoice_number, date, gross, vat, net = parse_invoice(filepath)
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         c.execute(
             'INSERT INTO invoices (filename, invoice_number, date, gross, vat, net) VALUES (?,?,?,?,?,?)',
-            (file.filename, invoice_number, date, gross, vat, net),
+            (filename, invoice_number, date, gross, vat, net),
         )
         conn.commit()
         conn.close()
