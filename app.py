@@ -1,3 +1,4 @@
+"""Fatura yükleme, okuma ve Excel'e aktarma uygulaması."""
 import os
 import re
 import sqlite3
@@ -19,6 +20,7 @@ app.secret_key = 'supersecretkey'
 
 
 def init_db():
+    """Fatura tablosunu yoksa oluşturur."""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute(
@@ -37,6 +39,7 @@ def init_db():
 
 
 def allowed_file(filename):
+    """Dosya uzantısının desteklenip desteklenmediğini söyler."""
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
@@ -83,6 +86,7 @@ def to_number(raw):
 
 
 def parse_invoice(filepath):
+    """Faturadan numara, tarih, brüt, KDV ve net tutarı okur."""
     text = read_text(filepath)
     invoice_number = re.search(r"Fatura\s*No\s*[:\-]?\s*(\S+)", text)
     invoice_number = invoice_number.group(1) if invoice_number else None
@@ -112,6 +116,7 @@ def parse_invoice(filepath):
 
 @app.route('/', methods=['GET', 'POST'])
 def index():
+    """Faturaları listeler ve yeni fatura yükler."""
     if request.method == 'POST':
         file = request.files.get('file')
         if not file or file.filename == '':
@@ -127,7 +132,8 @@ def index():
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         c.execute(
-            'INSERT INTO invoices (filename, invoice_number, date, gross, vat, net) VALUES (?,?,?,?,?,?)',
+            'INSERT INTO invoices (filename, invoice_number, date, gross, vat, net) '
+            'VALUES (?,?,?,?,?,?)',
             (filename, invoice_number, date, gross, vat, net),
         )
         conn.commit()
@@ -144,6 +150,7 @@ def index():
 
 @app.route('/export')
 def export_excel():
+    """Faturaları Excel dosyası olarak indirir."""
     conn = sqlite3.connect(DB_PATH)
     df = pd.read_sql_query('SELECT invoice_number, date, gross, vat, net FROM invoices', conn)
     conn.close()
